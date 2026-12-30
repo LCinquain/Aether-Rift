@@ -1,0 +1,102 @@
+{
+  "duration_s": 132.04575844109058,
+  "endurance_duration_s": 132.04575844109058,
+  "frames_received": 595,
+  "chunks_received": 40,
+  "first_frame_latency_ms": 1856.39,
+  "warm_chunk_intervals_ms": [
+    2909.328,
+    3105.816,
+    3337.293,
+    2941.379,
+    2699.79
+  ],
+  "steady_chunk_intervals_ms": [
+    3129.374,
+    3363.128,
+    2970.206,
+    2696.691,
+    3137.32,
+    3368.005,
+    2977.196,
+    2722.15,
+    3149.246,
+    3380.065,
+    2981.583,
+    2732.697,
+    3152.425,
+    3384.283,
+    2964.996,
+    2731.568,
+    3152.185,
+    3385.456,
+    2968.902,
+    2709.943,
+    3150.761,
+    3386.225,
+    3022.141,
+    2731.027,
+    3150.432,
+    3386.03,
+    2963.352,
+    2732.355,
+    3151.744,
+    3391.108,
+    2965.302,
+    2735.022,
+    3150.059,
+    3384.921
+  ],
+  "steady_interval_p50_ms": 3133.347,
+  "steady_interval_p95_ms": 3386.098,
+  "steady_fps": 5.1064,
+  "peak_vram_gb": 13.825,
+  "buffer_depth_min": 0,
+  "buffer_depth_max": 0,
+  "buffer_empty_observations": 595,
+  "frame_id_gaps": 0,
+  "buffer_underrun_rate": 0.0,
+  "attention_backend": "sdpa",
+  "execution_mode": "sm89_sdpa_eager",
+  "gpu_visible": "4",
+  "denoising_steps": 4,
+  "webp_ablation": [
+    {
+      "quality": 60,
+      "bytes": 11262,
+      "encode_ms_median": 10.7283
+    },
+    {
+      "quality": 80,
+      "bytes": 14222,
+      "encode_ms_median": 4.5885
+    },
+    {
+      "quality": 95,
+      "bytes": 24170,
+      "encode_ms_median": 7.2395
+    }
+  ],
+  "homography_ablation": [
+    {
+      "yaw_deg": 0.0,
+      "mae_rgb": 0.0,
+      "valid_fraction": 1.0
+    },
+    {
+      "yaw_deg": 0.5,
+      "mae_rgb": 3.16181,
+      "valid_fraction": 0.989838
+    },
+    {
+      "yaw_deg": 1.0,
+      "mae_rgb": 5.20451,
+      "valid_fraction": 0.978977
+    },
+    {
+      "yaw_deg": 2.0,
+      "mae_rgb": 8.58802,
+      "valid_fraction": 0.957456
+    }
+  ]
+}

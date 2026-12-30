@@ -1,0 +1,11 @@
+{
+  "mode": "real",
+  "gpu_visible": "4",
+  "frames_received": 16,
+  "last_chunk_id": 1,
+  "first_frame_chunk_latency_ms": 1854.73,
+  "telemetry_peak_vram_gb": 13.814,
+  "attention_backend": "sdpa",
+  "execution_mode": "sm89_sdpa_eager",
+  "wall_seconds": 15.682
+}

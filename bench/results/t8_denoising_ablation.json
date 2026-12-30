@@ -1,0 +1,44 @@
+[
+  {
+    "denoising_steps": 2,
+    "gpu_visible": "4",
+    "duration_s": 46.12,
+    "chunks_received": 15,
+    "frames_received": 225,
+    "first_frame_latency_ms": 1845.53,
+    "steady_interval_p50_ms": 2257.292,
+    "steady_interval_p95_ms": 2386.513,
+    "steady_fps": 7.0881,
+    "peak_vram_gb": 13.825,
+    "frame_id_gaps": 0,
+    "buffer_underrun_rate": 0.0
+  },
+  {
+    "denoising_steps": 3,
+    "gpu_visible": "4",
+    "duration_s": 47.46,
+    "chunks_received": 14,
+    "frames_received": 197,
+    "first_frame_latency_ms": 1861.91,
+    "steady_interval_p50_ms": 2640.389,
+    "steady_interval_p95_ms": 2878.664,
+    "steady_fps": 6.0597,
+    "peak_vram_gb": 13.825,
+    "frame_id_gaps": 0,
+    "buffer_underrun_rate": 0.0
+  },
+  {
+    "denoising_steps": 4,
+    "gpu_visible": "4",
+    "duration_s": 132.05,
+    "chunks_received": 40,
+    "frames_received": 595,
+    "first_frame_latency_ms": 1856.39,
+    "steady_interval_p50_ms": 3133.347,
+    "steady_interval_p95_ms": 3386.098,
+    "steady_fps": 5.1064,
+    "peak_vram_gb": 13.825,
+    "frame_id_gaps": 0,
+    "buffer_underrun_rate": 0.0
+  }
+]

@@ -1,0 +1,207 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.70in,columnsep=0.25in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{enumitem}
+
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+\titlespacing*{\section}{0pt}{8pt}{3.5pt}
+\titlespacing*{\subsection}{0pt}{6pt}{2.5pt}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=1.4em}
+
+\title{\textbf{Aether Rift: A Hybrid Neural--Rasterized Real-Time Interactive Game Powered by LingBot-World 2.0 (1.3B)}}
+\author{Xingjian Li \\ CSC4140 Computer Graphics Final Project (AI Option) \\ The Chinese University of Hong Kong, Shenzhen}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present \textbf{Aether Rift}, a playable, closed-loop real-time interactive aerial combat game powered by \texttt{robbyant/lingbot-world-v2-1.3b-causal-fast} (LingBot-World 2.0 Small, 1.3B). Turning an autoregressive diffusion world model into a responsive game on consumer 24\,GB RTX 4090 (\texttt{sm\_89}) GPUs requires overcoming chunked inference latency, Ada kernel incompatibilities, long-horizon rollout drift, and the absence of game rules or collision. We engineer a decoupled dual-GPU FastAPI WebSocket backend paired with a 60/120\,Hz zero-build browser graphics engine integrating: (1) explicit $SE(3)$ rigid-body camera kinematics with a zero-roll horizon stabilizer ($|\text{pitch}| \le 16^\circ$), (2) a custom WebGL2 fragment shader combining rotational homography latency masking ($H = K R_\Delta K^{-1}$) with exponential smooth decay, dual-texture inter-frame temporal cross-fading, and per-spell elemental post-processing, (3) a 60/120\,FPS Three.js first-person sculpted arcane gauntlet, multi-part floating sigil targets, and plasma barrage alpha-composited over the neural stream, and (4) a 3-stage closed-loop combat state machine with live chunk-level prompt injection, cached \textbf{1.50--1.72\,s} stage Rift Jump re-anchoring, an asynchronous visual referee, and a 3-stage dynamic-BPM Web Audio synthesizer (96/118/138\,BPM). On RTX 4090, isolating the \texttt{sm\_89} FP8 CUDA fault and pairing \texttt{sageattn\_qk\_int8\_pv\_fp16\_triton} with fused FP16 VAE decoding, 2-GPU DiT+VAE pipeline parallelism, and \texttt{chunk\_size=2} cuts median control-to-world chunk latency \textbf{2.89$\times$} (3133.3 $\to$ \textbf{1085.6\,ms}) while lifting native 4-step throughput by \textbf{+47.8\%} (5.11 $\to$ \textbf{7.55\,FPS}) at \textbf{13.24\,GiB} peak VRAM.
+\end{abstract}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/system_architecture.png}
+\caption{End-to-end decoupled streaming and hybrid Computer Graphics architecture of \textbf{Aether Rift}. Heavy 1.3B causal DiT inference (\texttt{sage\_triton}) and fused FP16 VAE decoding run asynchronously across dual RTX 4090 GPUs, while the local browser runs an adaptive neural \texttt{FramePacer}, WebGL2 homography + dual-texture cross-fade shader, Three.js 3D combat foreground, pause/controls HUD, and adaptive D-Dorian Web Audio engine over a single SSH tunnel.}
+\label{fig:arch}
+\end{figure*}
+
+\section{Introduction}
+Classical Computer Graphics pipelines synthesize interactive 3D worlds via explicit triangle meshes, physically based materials, and rasterization or ray tracing. Action-conditioned neural world models such as \textbf{LingBot-World 2.0}~\cite{lingbot2} introduce \emph{Interactive Neural Rendering}, where perspective consistency, spatial memory, and scene dynamics emerge directly from autoregressive latent diffusion.
+
+Elevating a 1.3B causal Diffusion Transformer (DiT) from an offline video generator into a genuinely responsive, playable 3D game on consumer 24\,GB RTX 4090 hardware exposes four tightly coupled systems and graphics challenges:
+\begin{enumerate}
+  \item \textbf{Chunked inference latency vs.\ 60/120\,Hz feel}: Default 4-latent chunks (16 RGB frames at $832\times 464$) take 2.6--3.1\,s under PyTorch SDPA; naive playback bursts all frames immediately and freezes until the next chunk.
+  \item \textbf{24\,GB VRAM budget \& Ada (\texttt{sm\_89}) kernel faults}: Full-clip FP32 decoding exceeds 30\,GB VRAM, while upstream RTX 5090 (\texttt{sm\_120}) fast presets trigger CUDA launch failures on \texttt{sm\_89}.
+  \item \textbf{Inter-chunk camera lag \& long-horizon drift}: Mouse-look feels sluggish between chunks without client-side geometric warping, while unconstrained multi-minute rollouts accumulate roll tilt or lose horizon reference in open sky.
+  \item \textbf{Closed-loop gameplay}: Pure pixel predictors lack hitboxes, health, stage progression, audio, or pause/reset semantics; hybrid rasterization and server-side state closure are essential.
+\end{enumerate}
+
+\section{System Architecture \& Streaming Pipeline}
+As shown in Figure~\ref{fig:arch}, \textbf{Aether Rift} decouples remote dual-GPU neural inference from local 60/120\,Hz interactive rendering across one port-forwarded WebSocket endpoint (\texttt{ssh -L 8765:127.0.0.1:8765}).
+
+\subsection{Asynchronous Streaming, Adaptive Pacing \& Caching}
+In \texttt{backend/server.py}, each WebSocket connection spawns a \texttt{StreamSession} that pulls frames from a shared warm \texttt{RealLingBotEngine} on a worker thread into a bounded \texttt{asyncio.Queue(maxsize=16)}. A consumer coroutine encodes each $832\times 464$ RGB frame to WebP (\texttt{Q=80, method=0}) and sends paired JSON telemetry (\texttt{chunk\_id}, \texttt{frame\_id}, \texttt{chunk\_latency\_ms}, \texttt{engine\_fps}, \texttt{vram\_gb}, \texttt{buffer\_depth}, \texttt{world\_prompt}, \texttt{game\_state}) ahead of the binary payload. To prevent reconnect deadlocks during browser refresh or pause, the blocking \texttt{next(iterator)} call runs outside the session teardown lock, and \texttt{close()} is idempotent.
+
+On the client (\texttt{frontend/js/ring\_buffer.js}), \texttt{createImageBitmap()} decodes incoming WebP blobs into a 24-frame \texttt{FrameRingBuffer}. Rather than draining chunks in bursts at display refresh rate, an adaptive \texttt{FramePacer} continuously tracks \texttt{engine\_fps} and regulates presentation cadence around a target buffer depth ($d^*=5$), exporting a fractional inter-frame phase \texttt{blendAlpha} $\in [0,1]$ so the WebGL2 shader cross-fades smoothly between consecutive neural frames at 60/120\,Hz.
+
+\subsection{RTX 4090 (\texttt{sm\_89}) Kernel Optimization \& Dual-GPU Split}
+Systematic micro-benchmarking on RTX 4090 (\texttt{sm\_89}) uncovered both the root cause of upstream crashes and a lossless acceleration stack:
+\begin{itemize}
+  \item \textbf{Isolating SageAttention 2.2 on \texttt{sm\_89}}: The default \texttt{sageattn} path dispatches an FP8 CUDA PV kernel that fails on Ada with \texttt{CUDA error: unspecified launch failure}. Replacing it with \texttt{sageattn\_qk\_int8\_pv\_fp16\_triton} (\texttt{LINGBOT\_ATTN=sage\_triton}) runs deterministically on \texttt{sm\_89} and accelerates self-attention \textbf{1.68$\times$} over PyTorch BF16 SDPA.
+  \item \textbf{Fused FP16 VAE + 2-GPU Pipeline + \texttt{chunk\_size=2}}: Enabling \texttt{LINGBOT\_VAE\_FUSED=1} and \texttt{LINGBOT\_VAE\_SUBPIXEL=1}, offloading uMT5-XXL to CPU RAM, splitting DiT (GPU~0) and VAE decoding (GPU~1, \texttt{--decoder-gpu}), and halving chunk granularity to 2 latents (8 frames/chunk) reduces median chunk latency from 3133.3\,ms to \textbf{1085.6\,ms} (\textbf{7.55\,FPS} at native 4-step) with \textbf{13.24\,GiB} peak VRAM.
+  \item \textbf{Persistent Prompt \& I2V Latent Caches}: Pre-encoding all stage/spell prompts into T5 cache and caching each stage seed's causal VAE conditioning tensor to disk (\texttt{.vae\_y\_cache/}) cuts warm server startup from 140.5\,s to \textbf{2.45--6.18\,s} and enables mid-game stage \emph{Rift Jumps} in \textbf{1.50--1.72\,s}.
+  \item \textbf{Expanded Sliding KV-Cache}: Retaining \texttt{sink\_size=6} anchor latents with \texttt{local\_attn\_size=24} bounds GPU memory to $O(1)$ across 721-frame rollouts while strengthening temporal coherence.
+\end{itemize}
+
+\section{Computer Graphics Technical Integration}
+
+\subsection{Explicit $SE(3)$ Kinematics \& Zero-Roll Horizon Stabilizer}
+In \texttt{backend/camera\_se3.py}, camera poses evolve on $SE(3)$ via Rodrigues' exponential map on $\mathfrak{so}(3)$:
+\begin{equation}
+T_{c2w} = \begin{bmatrix} R & \mathbf{t} \\ \mathbf{0}^\top & 1 \end{bmatrix}, \quad R(\boldsymbol{\omega}) = I + \frac{\sin\theta}{\theta}[\boldsymbol{\omega}]_\times + \frac{1-\cos\theta}{\theta^2}[\boldsymbol{\omega}]_\times^2,
+\end{equation}
+with first-order fallback $I+[\boldsymbol{\omega}]_\times$ for $\theta < 10^{-10}$, spring-damper translation ($k_s=18, k_d=8$), parabolic jump arc, and sprint FOV interpolation ($70^\circ \leftrightarrow 82^\circ$).
+
+In live play (\texttt{backend/engine.py}), compounding raw local yaw/pitch increments over dozens of chunks introduces parasitic roll tilt and steep dives that degrade autoregressive generation. We therefore wrap \texttt{pipe.pose\_provider} with a \emph{zero-roll horizon stabilizer} reconstructing upright world-up poses $R_{t+1} = R_y(\psi_{t+1}) R_x(-\phi_{t+1})$ with clamped pitch $|\phi| \le 16^\circ$, $22\%$/latent auto-leveling, gentle idle aerial glide ($v_{\text{fwd}}=0.18$), and damped vertical input. A 30-chunk extreme sweep stress test verified \textbf{$0.0000^\circ$ roll leakage} and $10.08^\circ$ max pitch.
+
+\subsection{WebGL2 Rotational Homography \& Temporal Cross-Fade}
+Between neural chunks, pure camera rotation $R_\Delta \in SO(3)$ induces a depth-independent 2D image homography:
+\begin{equation}
+H = K R_\Delta K^{-1}, \qquad \tilde{\mathbf{q}} = H \begin{bmatrix} u \\ v \\ 1 \end{bmatrix}, \qquad \mathbf{w} = \left(\frac{\tilde{q}_x}{\tilde{q}_z},\; \frac{\tilde{q}_y}{\tilde{q}_z}\right).
+\end{equation}
+Our WebGL2 shader (\texttt{homography\_shader.js}) computes exact column-major \texttt{invertMat3(K)} in normalized $[0,1]$ UV space ($\|K K^{-1}-I\|_\infty < 10^{-6}$) and masks pointer-lock mouse motion at 60/120\,Hz. Three graphics refinements proved decisive for perceptual smoothness:
+\begin{itemize}
+  \item \textbf{Smooth Decay \& Zero-Black-Edge Overscan}: Replacing per-chunk hard resets with exponential relaxation \texttt{decayDelta(dt, 0.38)}, clamping $|\Delta\psi|,|\Delta\phi| \le 0.10$\,rad, and applying a $4\%$ zoom-in overscan eliminates both periodic camera snap-back and peripheral black wedges.
+  \item \textbf{Dual-Texture Cross-Fade \& Spell Shaders}: Sampling both \texttt{prevFrame} and \texttt{currFrame} with \texttt{mix(..., blendAlpha)} eliminates low-FPS judder, layered with distinct full-screen Frost ripple/ice-rim, Storm lightning-jitter, Solar flare, and low-HP chromatic aberration shaders.
+  \item \textbf{Browser-Independent Texture Orientation}: Because Chromium/Edge WebGL2 ignores \texttt{UNPACK\_FLIP\_Y\_WEBGL} for \texttt{ImageBitmap} sources, we explicitly flip $v \mapsto 1 - v$ in \texttt{sampleBlended()} to guarantee upright frames across all browsers.
+\end{itemize}
+
+\subsection{Hybrid 3D Rasterization \& Adaptive Procedural Audio}
+\texttt{foreground\_3d.js} composites a transparent 60/120\,FPS Three.js scene over the neural canvas via Porter--Duff Over ($C_{\text{out}} = \alpha_{\text{fg}} C_{\text{fg}} + (1 - \alpha_{\text{fg}}) C_{\text{bg}}$). To achieve commercial-game visual richness without external asset stalls, we generate procedural PBR metallic/rune bump maps, additive radial glow sprites (\texttt{THREE.AdditiveBlending}), and rotating arcane sigil decals at startup. Distinct 3-stage constructs---armored \emph{Molten Sentinels} (14/16/14\,HP), twin-wing \emph{Tempest Drones} (20/24/20\,HP), and the 6-pod \emph{Solar Ophanim Boss} (54\,HP)---feature translucent hit-ripple energy shields and red-core charge telegraphs, matched against glowing plasma spears, fiery enemy orbs with ribbon trails, and multi-layered 3D beams, forked lightning chains, and shockwaves.
+
+\texttt{audio.js} drives a zero-asset Web Audio engine (dynamics compressor + stereo convolver reverb) with distinct per-stage tempo and harmony: Stage~1 (96\,BPM, D~Dorian ethereal pad/harp), Stage~2 (118\,BPM, driving bass/percussion), and Stage~3 (138\,BPM, D~Harmonic~Minor boss anthem with brass stabs, 16th-note string ostinato, and soaring lead).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/seed_worlds_strip.png}
+\caption{Three custom $832\times 480$ depth-anchored photorealistic seed worlds (\texttt{assets/seeds/}) with foreground--midground--background floating islands above rugged mountain valleys to lock vertical horizon geometry across all three stages of \textbf{Aether Rift}.}
+\label{fig:seeds}
+\end{figure*}
+
+\section{Closed-Loop Gameplay: Aether Rift}
+\begin{itemize}
+  \item \textbf{3-Stage Aerial Combat \& Rift Jump}: Players fly through three distinct worlds (Figure~\ref{fig:seeds}), firing primary Arcane Bolts (L-Click) and elemental ultimates (\texttt{1} Frost Beam, \texttt{2} Storm Surge, \texttt{3} Solar Flare, 2$\times$ stage-matched damage) while strafing (\texttt{A/D}) or shooting down incoming red plasma orbs. Clearing Stage~1 or Stage~2 triggers an automatic \emph{Rift Jump} that flashes the shader, plays a stage fanfare, and re-anchors the live LingBot rollout onto the next stage's seed image and prompt in 1.50--1.72\,s.
+  \item \textbf{Live Chunk-Level Prompt Intervention}: Patching \texttt{LingBotWorldPipeline} with a \texttt{prompt\_provider} hook allows casting \texttt{1/2/3} to refresh \texttt{cross\_kv\_cache} at the next 1.09\,s chunk boundary using pre-warmed T5 embeddings, shifting world weather and lighting in real time.
+  \item \textbf{Closed-Loop Timer, Visual Referee \& Live Input HUD}: Players operate under a 180\,s stability timer (+30\,s bonus per stage clear) alongside \texttt{backend/referee.py} (async SigLIP2/CV scorer). A live esports-style keycap visualizer (\texttt{LIVE INPUT}) highlights every active key, mouse look, and spell cast in real time; \texttt{P/H} gates GPU inference via \texttt{pipe.chunk\_gate} with a full guide; \texttt{F3} toggles warp debug; \texttt{R} cleanly resets all state.
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/t8_config_comparison.png}
+\caption{Measured steady-state throughput and control-to-world chunk latency across six RTX 4090 configurations (all runs 0 OOM, uMT5-XXL on CPU). Combining \texttt{sage\_triton}, fused FP16 VAE, 2-GPU DiT+VAE split, and \texttt{chunk\_size=2} achieves the fastest response (\textbf{1.09\,s} p50) and highest native 4-step throughput (\textbf{7.55\,FPS}) at \textbf{13.24\,GiB} VRAM.}
+\label{fig:configs}
+\end{figure*}
+
+\section{Experimental Results \& Ablation Studies}
+All metrics were measured directly on idle NVIDIA RTX 4090 GPUs (raw traces archived in \texttt{bench/results/*.json}).
+
+\begin{table}[t]
+\centering
+\caption{Measured RTX 4090 streaming performance ($832\times 464$, T5 on CPU, 0 OOM across all configurations).}
+\label{tab:perf}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Configuration & GPUs & Steps & Chunk & p50 (ms) & FPS & VRAM \\
+\midrule
+1-GPU Eager FP8 & 1 & 4 & 4 & 3875.6 & 4.13 & 13.11 \\
+1-GPU SDPA (132\,s) & 1 & 4 & 4 & 3133.3 & 5.11 & 13.83 \\
+2-GPU SDPA Split & 2 & 4 & 4 & 2646.7 & 6.05 & 13.24 \\
+1-GPU SDPA 3-Step & 1 & 3 & 4 & 2640.4 & 6.06 & 13.83 \\
+1-GPU SDPA 2-Step & 1 & 2 & 4 & 2257.3 & 7.09 & 13.83 \\
+2-GPU SageTriton & 2 & 4 & 4 & 2378.4 & 7.06 & 13.24 \\
+\textbf{2-GPU Final (cs=2)} & \textbf{2} & \textbf{4} & \textbf{2} & \textbf{1085.6} & \textbf{7.55} & \textbf{13.24} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/t8_steady_chunk_intervals.png}
+\caption{Chunk-by-chunk latency evolution on RTX 4090: from 1-GPU SDPA baseline (3.13\,s, 132\,s endurance) to 2-GPU SDPA (2.65\,s) to the final 2-GPU \texttt{sage\_triton}+FusedVAE \texttt{cs=2} pipeline (\textbf{1.09\,s} p50, 2.89$\times$ faster control response).}
+\label{fig:steady}
+\end{figure}
+
+\subsection{Endurance, Kernel Optimization \& Dual-GPU Scaling}
+Table~\ref{tab:perf}, Figure~\ref{fig:configs}, and Figure~\ref{fig:steady} summarize five empirical findings:
+\begin{enumerate}
+  \item \textbf{2+ Minute Zero-OOM Endurance}: Across 132.05\,s (40 chunks, 595 WebP frames), peak VRAM remained flat at 13.83\,GiB with 0 dropped frames, verifying $O(1)$ KV-cache bounding.
+  \item \textbf{2-GPU Pipeline Parallelism (+18.4\% under SDPA)}: Offloading VAE decoding to a second 4090 cut median chunk interval from 3133.3 to 2646.7\,ms (5.11 $\to$ 6.05\,FPS) and lowered peak per-card VRAM to 13.24\,GiB.
+  \item \textbf{Final \texttt{sage\_triton} + Fused VAE + \texttt{cs=2} Stack}: Switching to the \texttt{sm\_89}-safe Triton INT8-QK/FP16-PV kernel with fused FP16 VAE and 2-latent chunks slashes chunk latency \textbf{2.89$\times$} to \textbf{1085.6\,ms} (mean 1059.5\,ms, \textbf{7.55\,FPS}, p95 1208.8\,ms) at native 4-step quality and \textbf{13.24\,GiB} VRAM, even with the expanded \texttt{local\_attn\_size=24} window.
+  \item \textbf{Eager FP8 vs.\ Step Scaling}: Un-fused eager \texttt{torchao} FP8 slowed throughput to 4.13\,FPS despite saving 0.72\,GiB VRAM, whereas reducing SDPA denoising steps $4\to 3\to 2$ scaled single-GPU FPS $5.11\to 6.06\to 7.09$ at the cost of faster autoregressive drift.
+  \item \textbf{Cached Stage Rift Jumps}: Persisting the 3 stage VAE conditioning latents in \texttt{.vae\_y\_cache/} cut cold-start prewarm from 140.5\,s to 2.45--6.18\,s and reduced mid-game stage transitions from 46.3\,s to \textbf{1.50\,s} (Stage~1$\to$2) and \textbf{1.72\,s} (Stage~2$\to$3).
+\end{enumerate}
+
+\subsection{WebP Transport \& Homography Sensitivity}
+Table~\ref{tab:ablation}, Figure~\ref{fig:webp}, and Figure~\ref{fig:homog} quantify transport and client warping trade-offs on decoded $832\times 464$ frames. WebP \texttt{Q=80} (\texttt{method=0}) hits the Pareto sweet spot: \textbf{13.9\,KB/frame} ($\sim$0.84\,Mbps at 7.55\,FPS) in \textbf{4.59\,ms} median CPU encode time ($<0.5\%$ of chunk time). Under rotational homography masking, yaw deltas $\le 2^\circ$ preserve \textbf{95.75\%} valid FOV with MAE $\le 8.59/255$.
+
+\begin{table}[t]
+\centering
+\caption{WebP encoding and rotational homography ablations measured on real decoded neural frames.}
+\label{tab:ablation}
+\scriptsize
+\begin{tabular}{@{}lcc|lcc@{}}
+\toprule
+WebP & Size (KB) & Enc (ms) & $\Delta\psi$ & MAE (RGB) & Valid FOV \\
+\midrule
+Q=60 & 11.0 & 10.73 & $0.0^\circ$ & 0.00 & 100.00\% \\
+\textbf{Q=80} & \textbf{13.9} & \textbf{4.59} & $0.5^\circ$ & 3.16 & 98.98\% \\
+Q=95 & 23.6 & 7.24 & $1.0^\circ$ & 5.20 & 97.90\% \\
+ & & & $2.0^\circ$ & 8.59 & 95.75\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/t8_webp_quality.png}
+\caption{WebP transport ablation across Q=60, 80, and 95 on $832\times 464$ decoded neural frames.}
+\label{fig:webp}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/t8_homography_error.png}
+\caption{Homography latency-masking error and valid FOV coverage under inter-chunk yaw deltas $\Delta\psi \in [0^\circ, 2^\circ]$.}
+\label{fig:homog}
+\end{figure}
+
+\section{Failure Cases \& Engineering Mitigations}
+\begin{itemize}
+  \item \textbf{Open-Sky Horizon Inversion}: Flying past a single isolated floating island into symmetric white cloud/sky space caused autoregressive vertical flips. Combining depth-layered floating island + mountain-valley seed worlds, gentle idle glide ($v_{\text{fwd}}=0.18$), zero-roll pose clamping, and per-stage Rift Jump re-anchoring eliminated mid-play horizon collapse.
+  \item \textbf{WebGL2 \texttt{ImageBitmap} Y-Flip \& Reconnect Deadlock}: Chromium/Edge ignored \texttt{UNPACK\_FLIP\_Y\_WEBGL} on \texttt{ImageBitmap} textures (fixed by shader-side $1-v$ sampling), while holding \texttt{\_engine\_lock} across blocking \texttt{next(iterator)} deadlocked browser refresh while paused (fixed by lock-free frame reads and idempotent teardown, verified by a 60\,ms regression test).
+  \item \textbf{Burst-Freeze Judder \& View Snap-Back}: Draining 8-frame chunks at 120\,Hz froze the display for $\sim$840\,ms per chunk, and hard-resetting $R_\Delta$ snapped the camera backward. Adaptive neural pacing, dual-texture cross-fading, and exponential warp decay produced continuous fluid motion.
+\end{itemize}
+
+\section{Conclusion \& Future Work}
+\textbf{Aether Rift} demonstrates that a 1.3B causal neural world model can power a fluid, closed-loop 3D interactive game on consumer RTX 4090 GPUs when paired with \texttt{sm\_89}-safe Triton attention, dual-GPU DiT+VAE pipelining, zero-roll $SE(3)$ horizon stabilization, WebGL2 rotational homography + temporal cross-fading, 60/120\,FPS Three.js combat compositing, and cached stage Rift Jumps. Future work will integrate \texttt{LingBot-Map} for real-time 3D geometry collision and custom \texttt{sm\_89} FP8 kernels to exceed 12\,FPS on a single card.
+
+\begin{thebibliography}{9}
+\bibitem{lingbot2}
+Robbyant Team (Ant Group), ``Infinite Worlds with Versatile Interactions (LingBot-World 2.0),'' \emph{arXiv:2607.07534}, 2026.
+\bibitem{realtime}
+K.~Kaarelson, ``lingbot-world-v2-realtime: Lossless Single-GPU Optimization Engine,'' GitHub Repository, 2026.
+\bibitem{lingbotmap}
+Robbyant Team, ``LingBot-Map: Real-Time Streaming 3D Reconstruction,'' \emph{ECCV}, 2026.
+\end{thebibliography}
+
+\end{document}

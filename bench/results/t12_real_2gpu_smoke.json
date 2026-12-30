@@ -1,0 +1,11 @@
+{
+  "mode": "real",
+  "cuda_visible_devices": "4,5",
+  "frames_received": 16,
+  "peak_vram_gb": 13.236,
+  "attention_backend": "sdpa",
+  "execution_mode": "sm89_sdpa_eager",
+  "wall_seconds": 16.775,
+  "controls_sent": ["camera_state", "spell_cast:frost"],
+  "verification": "real FastAPI TestClient WebSocket stream"
+}

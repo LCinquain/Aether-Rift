@@ -1,0 +1,17 @@
+vendor/
+.venv/
+.venv_dev/
+weights/
+*.pth
+*.safetensors
+*.bin
+*.mp4
+*.npy
+*.pt
+logs/
+__pycache__/
+*.pyc
+.inductor_cache/
+node_modules/
+.vae_y_cache/
+.triton_cache/

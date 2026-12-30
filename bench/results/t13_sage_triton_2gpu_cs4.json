@@ -1,0 +1,23 @@
+{
+  "config": "2-GPU SageTriton + FusedVAE (4-step, cs=4, win=24)",
+  "gpus": 2,
+  "chunk_size": 4,
+  "frames_per_chunk": 16,
+  "denoising_steps": 4,
+  "local_attn_size": 24,
+  "steady_interval_mean_ms": 2266.25,
+  "steady_interval_p50_ms": 2378.41,
+  "steady_fps": 7.06,
+  "peak_vram_gb": 13.236,
+  "steady_chunk_intervals_ms": [
+    1915.66,
+    2052.07,
+    2193.99,
+    2331.41,
+    2378.41,
+    2381.11,
+    2380.82,
+    2381.51,
+    2381.25
+  ]
+}
